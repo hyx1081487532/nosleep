@@ -31,7 +31,6 @@ from .sources import NeteaseClient, Playlist, SourceError, cache_size_mb, scan_l
 from .updater import UpdateChecker
 from .video import VideoWindow
 from .volume import VolumeController, VolumeSnapshot
-from . import wallpaper
 from . import __version__
 
 WEEK_LABELS = ["一", "二", "三", "四", "五", "六", "日"]
@@ -272,7 +271,6 @@ class MainWindow(QWidget):
         self._theme = str(config.get("theme", "dark"))
         self._video_win: VideoWindow | None = None
         self._session_volume: VolumeSnapshot | None = None
-        self._session_wall: wallpaper.WallpaperSnapshot | None = None
         self._cancel_wake = False
         self._update_url = ""
         self._checker = UpdateChecker(self)
@@ -623,23 +621,6 @@ class MainWindow(QWidget):
         video_layout.addWidget(self.video_label, 1)
         video_layout.addWidget(self.video_pick_btn)
         layout.addWidget(self.video_row)
-
-        wall_row = QHBoxLayout()
-        wall_row.setSpacing(6)
-        self.wall_chip = QPushButton("叫醒时换壁纸")
-        self.wall_chip.setObjectName("chip")
-        self.wall_chip.setCheckable(True)
-        self.wall_chip.setCursor(Qt.PointingHandCursor)
-        self.wall_chip.setToolTip("到点把桌面壁纸换成你选的图，结束后换回去")
-        self.wall_chip.toggled.connect(self._on_wall_toggled)
-        self.wall_pick_btn = QPushButton("选图")
-        self.wall_pick_btn.setObjectName("ghost")
-        self.wall_pick_btn.setCursor(Qt.PointingHandCursor)
-        self.wall_pick_btn.clicked.connect(self._pick_wallpaper)
-        wall_row.addWidget(self.wall_chip)
-        wall_row.addStretch(1)
-        wall_row.addWidget(self.wall_pick_btn)
-        layout.addLayout(wall_row)
         return card
 
     def _build_week_card(self) -> QWidget:
@@ -759,9 +740,6 @@ class MainWindow(QWidget):
         self._refresh_local_info()
         self._update_duration()
 
-        self.wall_chip.blockSignals(True)
-        self.wall_chip.setChecked(bool(self.config_.get("wallpaper_wake", False)))
-        self.wall_chip.blockSignals(False)
         self._set_mode(str(self.config_.get("wake_mode", "music")), persist=False)
         self._refresh_mode_texts()
 
@@ -874,7 +852,7 @@ class MainWindow(QWidget):
             return
         self.start_wake()
 
-    # ---------------- 叫醒流程（视频 / 壁纸 / 音乐） ----------------
+    # ---------------- 叫醒流程（视频 / 音乐） ----------------
     def start_wake(self, manual: bool = True) -> None:
         if self.engine.running or self._video_win is not None:
             return
@@ -892,7 +870,6 @@ class MainWindow(QWidget):
             return
 
         self._session_volume = self.engine.prepare_volume(int(self.config_.get("play_volume", 100)))
-        self._apply_wallpaper()
 
         if video_path is not None:
             self._start_video(video_path)
@@ -971,26 +948,13 @@ class MainWindow(QWidget):
         if manual:
             self.scheduler.mark_manual_stop()
 
-    def _apply_wallpaper(self) -> None:
-        if not bool(self.config_.get("wallpaper_wake", False)):
-            return
-        image = str(self.config_.get("wallpaper_path", ""))
-        if not image or not Path(image).exists():
-            return
-        self._session_wall = wallpaper.current()
-        if not wallpaper.apply(image):
-            self._session_wall = None
-
     def _restore_session(self) -> None:
         if self._session_volume is not None:
             self.volume.restore(self._session_volume)
             self._session_volume = None
-        if self._session_wall is not None:
-            wallpaper.restore(self._session_wall)
-            self._session_wall = None
         self._refresh_status()
 
-    # ---------------- 视频 / 壁纸设置 ----------------
+    # ---------------- 视频设置 ----------------
     def _set_mode(self, mode: str, persist: bool = True) -> None:
         mode = "video" if mode == "video" else "music"
         if persist:
@@ -1007,8 +971,6 @@ class MainWindow(QWidget):
         else:
             self.video_label.setText(video.name)
         self.video_label.setToolTip(str(video) if video else "")
-        wall = str(self.config_.get("wallpaper_path", ""))
-        self.wall_pick_btn.setText(Path(wall).name if wall and Path(wall).exists() else "选图")
         if str(self.config_.get("wake_mode", "music")) == "video":
             self.mode_hint.setText("只放视频")
         else:
@@ -1028,27 +990,11 @@ class MainWindow(QWidget):
         return None
 
     def _pick_video(self) -> None:
-        start_dir = str(Path(str(self.config_.get("music_dir") or default_music_dir())))
         path, _ = QFileDialog.getOpenFileName(
             self, "选择叫醒视频", start_dir, "视频 (*.mp4 *.mkv *.webm *.mov *.avi)"
         )
         if path:
             self.config_.set("video_path", path)
-            self.config_.save()
-            self._refresh_mode_texts()
-
-    def _on_wall_toggled(self, checked: bool) -> None:
-        self.config_.set("wallpaper_wake", bool(checked))
-        self.config_.save()
-        if checked and not str(self.config_.get("wallpaper_path", "")):
-            self._pick_wallpaper()
-
-    def _pick_wallpaper(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "选择叫醒壁纸", str(Path.home()), "图片 (*.jpg *.jpeg *.png *.bmp *.webp)"
-        )
-        if path:
-            self.config_.set("wallpaper_path", path)
             self.config_.save()
             self._refresh_mode_texts()
 

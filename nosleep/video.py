@@ -9,10 +9,10 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 
 def log(message: str) -> None:
@@ -36,6 +36,7 @@ class VideoWindow(QWidget):
         self._path = Path(path)
         self._done = False
         self._picture_ok = False
+        self._fullscreen = True
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setWindowTitle("nosleep")
@@ -47,14 +48,16 @@ class VideoWindow(QWidget):
 
         self.video = QVideoWidget()
         self.video.setStyleSheet("background: #000000;")
+        self.video.setAttribute(Qt.WA_TransparentForMouseEvents, True)  # 点击交给外层窗口
         layout.addWidget(self.video)
 
-        self.hint = QLabel("点击或按 ESC 跳过", self)
+        self.hint = QLabel("点一下变成小窗 · ESC 结束", self)
         self.hint.setStyleSheet(
             "color: rgba(255,255,255,0.55); background: rgba(0,0,0,0.35);"
             "border-radius: 8px; padding: 6px 12px; font-size: 12px;"
         )
         self.hint.adjustSize()
+        self.hint.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
@@ -105,8 +108,56 @@ class VideoWindow(QWidget):
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event) -> None:
-        self.skip()
+        # 手一抖点在屏幕上不该把叫醒掐掉：全屏 <-> 右上角小窗来回切，音乐照放
+        self.toggle_size()
         super().mousePressEvent(event)
+
+    def toggle_size(self) -> None:
+        if self._fullscreen:
+            self._enter_windowed()
+        else:
+            self._enter_fullscreen()
+
+    def _enter_windowed(self) -> None:
+        self._fullscreen = False
+        log("切换成小窗继续播放")
+        screen = self.screen() or QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen else self.geometry()
+        width = min(560, int(area.width() * 0.42))
+        height = max(200, int(width * 9 / 16))
+        self.showNormal()
+        self.setGeometry(
+            area.right() - width - 24,
+            area.bottom() - height - 24,
+            width,
+            height,
+        )
+        self.setCursor(Qt.ArrowCursor)
+        self.hint.setText("点一下回到全屏 · ESC 结束")
+        self.raise_()
+        self.activateWindow()
+        self._place_hint()
+
+    def _enter_fullscreen(self) -> None:
+        self._fullscreen = True
+        log("切换回全屏")
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            self.setGeometry(screen.geometry())
+        self.showFullScreen()
+        self.setCursor(Qt.BlankCursor)
+        self.hint.setText("点一下变成小窗 · ESC 结束")
+        self.raise_()
+        self.activateWindow()
+        self.setFocus(Qt.OtherFocusReason)
+        self._place_hint()
+
+    def changeEvent(self, event) -> None:
+        # 从任务栏恢复回来后重新置顶，别被别的窗口压住
+        if event.type() == QEvent.WindowStateChange and not self.isMinimized():
+            self.raise_()
+            self.activateWindow()
+        super().changeEvent(event)
 
     def closeEvent(self, event) -> None:
         self.player.stop()

@@ -30,9 +30,6 @@ DEFAULTS: dict[str, Any] = {
     # 叫醒方式：二选一，要么只放音乐，要么只放视频
     "wake_mode": "music",  # music / video
     "video_path": "",  # 留空则自动用 music 文件夹里第一个视频
-    # 壁纸
-    "wallpaper_wake": False,
-    "wallpaper_path": "",
     # 更新
     "auto_check_update": True,
     "last_update_check": "",
