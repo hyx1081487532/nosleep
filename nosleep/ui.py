@@ -1,12 +1,23 @@
 """主界面：无边框卡片式布局，深浅两套主题，全部样式集中在 PALETTES + QSS 里。"""
 from __future__ import annotations
 
+import re
+import shutil
 import threading
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, Qt, QTime, QTimer, Signal, QObject
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPixmap,
+)
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTime, QTimer, Signal, QObject
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -16,6 +27,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -28,6 +41,7 @@ from .config import (
     AUTHOR,
     BLOG_URL,
     Config,
+    appdata_dir,
     default_music_dir,
     default_video_dir,
     ensure_video_dir,
@@ -61,6 +75,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "day_border": "rgba(255,255,255,0.07)",
         "track_bg": "#252533",
         "ghost_border": "rgba(255,255,255,0.14)",
+        "overlay": "rgba(9,9,14,0.52)",  # 背景图上这层压暗，卡片字才看得清
         "icon": "assets/icon.png",
     },
     "light": {
@@ -80,6 +95,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "day_border": "rgba(0,0,0,0.08)",
         "track_bg": "#E7E7EE",
         "ghost_border": "rgba(0,0,0,0.12)",
+        "overlay": "rgba(247,247,251,0.70)",  # 浅色主题下压一层白，字才不发灰
         "icon": "assets/icon.png",
     },
 }
@@ -88,13 +104,48 @@ ACCENT = "#F0669B"
 ACCENT2 = "#9E6BF5"
 
 
-def build_qss(p: dict[str, str]) -> str:
+def _alpha(color: str, alpha: float) -> str:
+    """把不透明色换成半透明，背景图才透得出来。"""
+    if color.startswith("#") and len(color) == 7:
+        r, g, b = (int(color[i : i + 2], 16) for i in (1, 3, 5))
+        return f"rgba({r},{g},{b},{alpha})"
+    if color.startswith("rgba("):
+        parts = color[5:-1].split(",")
+        return f"rgba({parts[0]},{parts[1]},{parts[2]},{alpha})"
+    return color
+
+
+def _color(value: str) -> QColor:
+    """QColor 不认 CSS 的 rgba()，这里自己拆一下。"""
+    if value.startswith("rgba("):
+        parts = value[5:-1].split(",")
+        color = QColor(int(parts[0]), int(parts[1]), int(parts[2]))
+        color.setAlphaF(float(parts[3]))
+        return color
+    return QColor(value)
+
+
+def _glass(p: dict[str, str]) -> dict[str, str]:
+    """有背景图时卡片改成半透明，不然图只露在外面几条缝。"""
+    q = dict(p)
+    q["card_bg"] = _alpha(p["card_bg"], 0.82)
+    q["field_bg"] = _alpha(p["field_bg"], 0.80)
+    q["seg_bg"] = _alpha(p["seg_bg"], 0.72)
+    q["seg_active"] = _alpha(p["seg_active"], 0.90)
+    q["day_bg"] = _alpha(p["day_bg"], 0.78)
+    q["track_bg"] = _alpha(p["track_bg"], 0.85)
+    q["hero_bg"] = re.sub(r"#[0-9A-Fa-f]{6}", lambda m: _alpha(m.group(0), 0.88), p["hero_bg"])
+    return q
+
+
+def build_qss(p: dict[str, str], glass: bool = False) -> str:
+    if glass:
+        p = _glass(p)
     return f"""
     QWidget {{ font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }}
     #root {{
-        background: {p['root_bg']};
-        border: 1px solid {p['root_border']};
-        border-radius: 20px;
+        background: transparent;
+        border: none;
     }}
     QLabel {{ color: {p['text']}; background: transparent; }}
     #app_title {{ font-size: 15px; font-weight: 600; }}
@@ -280,6 +331,8 @@ class MainWindow(QWidget):
         self._fetch_worker.done.connect(self._on_playlist_ready)
         self._fetch_worker.failed.connect(self._on_playlist_failed)
         self._theme = str(config.get("theme", "dark"))
+        self._bg_path = ""  # 实际用到的背景图，空就是内置那张
+        self._bg = QPixmap()
         self._video_win: VideoWindow | None = None
         self._session_volume: VolumeSnapshot | None = None
         self._cancel_wake = False
@@ -294,6 +347,7 @@ class MainWindow(QWidget):
         self.setMinimumSize(400, 480)
         self.resize(*self._window_size())
         self.setMouseTracking(True)
+        self._load_bg()
         self._build()
         self.apply_theme(self._theme)
         self._sync_from_config()
@@ -389,6 +443,15 @@ class MainWindow(QWidget):
         title_box.addWidget(self.sub_label)
         layout.addLayout(title_box)
         layout.addStretch(1)
+
+        self.bg_btn = QPushButton("▤")
+        self.bg_btn.setObjectName("winbtn")
+        self.bg_btn.setFixedSize(26, 26)
+        self.bg_btn.setCursor(Qt.PointingHandCursor)
+        self.bg_btn.setToolTip("界面背景：换图 / 恢复默认")
+        self.bg_btn.setFont(QFont("Segoe UI Symbol", 11))
+        self.bg_btn.clicked.connect(self._show_bg_menu)
+        layout.addWidget(self.bg_btn)
 
         self.theme_btn = QPushButton("☾")
         self.theme_btn.setObjectName("winbtn")
@@ -731,8 +794,91 @@ class MainWindow(QWidget):
         self._theme = "light" if name == "light" else "dark"
         self.config_.set("theme", self._theme)
         self.config_.save()
-        self.setStyleSheet(build_qss(PALETTES[self._theme]))
+        self.setStyleSheet(build_qss(PALETTES[self._theme], glass=not self._bg.isNull()))
         self.theme_btn.setText("☀" if self._theme == "dark" else "☾")
+        self.update()
+
+    # ---------------- 背景图 ----------------
+    def _load_bg(self) -> None:
+        raw = str(self.config_.get("bg_image") or "").strip()
+        candidate = Path(raw) if raw else None
+        # 注意空字符串会变成 "." 这个存在的目录，必须先判断非空
+        if candidate is None or not candidate.exists():
+            candidate = resource_dir() / "assets" / "bg-default.jpg"
+        self._bg = QPixmap(str(candidate)) if candidate.exists() else QPixmap()
+        self._bg_path = str(candidate) if not self._bg.isNull() else ""
+        self.update()
+
+    def _show_bg_menu(self) -> None:
+        menu = QMenu(self)
+        menu.addAction("换一张背景图…", self._pick_bg)
+        menu.addAction("恢复默认背景", self._reset_bg)
+        target = self.bg_btn.mapToGlobal(self.bg_btn.rect().bottomLeft())
+        menu.exec(target)
+
+    def _pick_bg(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择背景图片", str(Path.home()), "图片 (*.png *.jpg *.jpeg *.webp *.bmp)"
+        )
+        if not path:
+            return
+        # 复制一份到自己的目录，原图被挪走也不会变成白板
+        target = appdata_dir() / f"bg{Path(path).suffix.lower()}"
+        try:
+            shutil.copyfile(path, target)
+        except OSError:
+            target = Path(path)
+        self.config_.set("bg_image", str(target))
+        self.config_.save()
+        self._load_bg()
+        if self._bg.isNull():
+            # 有些图（比如 AVIF 改后缀）Qt 根本解不出来，别让人以为换成功了
+            self.config_.set("bg_image", "")
+            self.config_.save()
+            self._load_bg()
+            QMessageBox.warning(self, "这张图读不了", "换 png / jpg 试试，这个格式 Qt 解不出来。")
+        self.apply_theme(self._theme)
+
+    def _reset_bg(self) -> None:
+        self.config_.set("bg_image", "")
+        self.config_.save()
+        self._load_bg()
+        self.apply_theme(self._theme)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        box = self.root.geometry()
+        path = QPainterPath()
+        path.addRoundedRect(box, 20, 20)
+        painter.setClipPath(path)
+        p = PALETTES[self._theme]
+        painter.fillRect(box, QColor(p["root_bg"]))
+        if not self._bg.isNull():
+            # 竖长的窗口塞横图，硬裁只会剩中间一条，所以整张按宽度铺在上半部分，
+            # 底边渐隐回主题底色，看着像“图在往上飘”而不是被切了一刀
+            pic = self._bg.scaledToWidth(box.width(), Qt.SmoothTransformation)
+            limit = int(box.height() * 0.62)
+            if pic.height() > limit:
+                pic = self._bg.scaledToHeight(limit, Qt.SmoothTransformation)
+            x = box.left() + (box.width() - pic.width()) // 2
+            y = box.top()
+            painter.drawPixmap(x, y, pic)
+            # 标题压在图上会看不清，顶部压一层同色渐变当“字幕底”
+            scrim = QLinearGradient(0, box.top(), 0, box.top() + 120)
+            scrim.setColorAt(0.0, _color(_alpha(p["root_bg"], 0.88)))
+            scrim.setColorAt(1.0, _color(_alpha(p["root_bg"], 0.0)))
+            painter.fillRect(QRectF(box.left(), box.top(), box.width(), 120), scrim)
+            fade_from = y + int(pic.height() * 0.12)
+            fade = QLinearGradient(0, fade_from, 0, y + pic.height())
+            fade.setColorAt(0.0, _color(_alpha(p["root_bg"], 0.0)))
+            fade.setColorAt(1.0, _color(_alpha(p["root_bg"], 1.0)))
+            painter.fillRect(
+                QRectF(box.left(), fade_from, box.width(), y + pic.height() - fade_from), fade
+            )
+        painter.setClipping(False)
+        painter.setPen(_color(p["root_border"]))
+        painter.drawRoundedRect(box.adjusted(1, 1, -1, -1), 20, 20)
 
     def _toggle_theme(self) -> None:
         self.apply_theme("light" if self._theme == "dark" else "dark")

@@ -22,6 +22,7 @@ DEFAULTS: dict[str, Any] = {
     "music_dir": "",
     "playlist_id": "",
     "theme": "dark",
+    "bg_image": "",  # 界面背景图，留空就用内置那张
     "autostart": True,
     "shuffle": True,
     "fade_seconds": 2.0,
