@@ -28,7 +28,11 @@ from .config import AUTHOR, BLOG_URL, Config, default_music_dir, resource_dir
 from .player import PlaybackEngine
 from .scheduler import AlarmScheduler
 from .sources import NeteaseClient, Playlist, SourceError, cache_size_mb, scan_local
-from .volume import VolumeController
+from .updater import UpdateChecker
+from .video import VideoWindow
+from .volume import VolumeController, VolumeSnapshot
+from . import wallpaper
+from . import __version__
 
 WEEK_LABELS = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -266,6 +270,13 @@ class MainWindow(QWidget):
         self._fetch_worker.done.connect(self._on_playlist_ready)
         self._fetch_worker.failed.connect(self._on_playlist_failed)
         self._theme = str(config.get("theme", "dark"))
+        self._video_win: VideoWindow | None = None
+        self._session_volume: VolumeSnapshot | None = None
+        self._session_wall: wallpaper.WallpaperSnapshot | None = None
+        self._cancel_wake = False
+        self._update_url = ""
+        self._checker = UpdateChecker(self)
+        self._checker.result.connect(self._on_update_result)
 
         self.setWindowTitle("nosleep")
         self.setWindowFlags(Qt.FramelessWindowHint)
@@ -290,7 +301,7 @@ class MainWindow(QWidget):
     def _window_size() -> tuple[int, int]:
         """屏幕小就跟着缩，内容放不下时靠滚动，不会被切掉。"""
         screen = QApplication.primaryScreen()
-        width, height = 420, 712
+        width, height = 420, 790
         if screen is not None:
             area = screen.availableGeometry()
             width = min(width, max(320, area.width() - 40))
@@ -330,6 +341,7 @@ class MainWindow(QWidget):
         body.addWidget(self._build_time_card())
         body.addWidget(self._build_volume_card())
         body.addWidget(self._build_source_card())
+        body.addWidget(self._build_mode_card())
         body.addWidget(self._build_week_card())
         body.addStretch(1)
         body.addLayout(self._build_footer())
@@ -567,6 +579,69 @@ class MainWindow(QWidget):
         layout.addWidget(self.online_box)
         return card
 
+    def _build_mode_card(self) -> QWidget:
+        card, layout = self._card("")
+        head = QHBoxLayout()
+        title = QLabel("叫醒方式")
+        title.setObjectName("card_title")
+        self.mode_hint = QLabel("")
+        self.mode_hint.setObjectName("hint")
+        head.addWidget(title)
+        head.addStretch(1)
+        head.addWidget(self.mode_hint)
+        layout.addLayout(head)
+
+        wrap = QWidget()
+        wrap.setObjectName("seg_wrap")
+        seg = QHBoxLayout(wrap)
+        seg.setContentsMargins(3, 3, 3, 3)
+        seg.setSpacing(2)
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self.music_btn = QPushButton("只放音乐")
+        self.video_btn = QPushButton("只放视频")
+        for btn in (self.music_btn, self.video_btn):
+            btn.setObjectName("seg")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            self.mode_group.addButton(btn)
+            seg.addWidget(btn)
+        self.music_btn.clicked.connect(lambda: self._set_mode("music"))
+        self.video_btn.clicked.connect(lambda: self._set_mode("video"))
+        layout.addWidget(wrap)
+
+        self.video_row = QWidget()
+        video_layout = QHBoxLayout(self.video_row)
+        video_layout.setContentsMargins(0, 0, 0, 0)
+        video_layout.setSpacing(6)
+        self.video_label = QLabel("未选视频")
+        self.video_label.setObjectName("mono")
+        self.video_pick_btn = QPushButton("选择视频")
+        self.video_pick_btn.setObjectName("ghost")
+        self.video_pick_btn.setCursor(Qt.PointingHandCursor)
+        self.video_pick_btn.clicked.connect(self._pick_video)
+        video_layout.addWidget(self.video_label, 1)
+        video_layout.addWidget(self.video_pick_btn)
+        layout.addWidget(self.video_row)
+
+        wall_row = QHBoxLayout()
+        wall_row.setSpacing(6)
+        self.wall_chip = QPushButton("叫醒时换壁纸")
+        self.wall_chip.setObjectName("chip")
+        self.wall_chip.setCheckable(True)
+        self.wall_chip.setCursor(Qt.PointingHandCursor)
+        self.wall_chip.setToolTip("到点把桌面壁纸换成你选的图，结束后换回去")
+        self.wall_chip.toggled.connect(self._on_wall_toggled)
+        self.wall_pick_btn = QPushButton("选图")
+        self.wall_pick_btn.setObjectName("ghost")
+        self.wall_pick_btn.setCursor(Qt.PointingHandCursor)
+        self.wall_pick_btn.clicked.connect(self._pick_wallpaper)
+        wall_row.addWidget(self.wall_chip)
+        wall_row.addStretch(1)
+        wall_row.addWidget(self.wall_pick_btn)
+        layout.addLayout(wall_row)
+        return card
+
     def _build_week_card(self) -> QWidget:
         card, layout = self._card("")
         head = QHBoxLayout()
@@ -616,6 +691,14 @@ class MainWindow(QWidget):
         self.guard_label.setObjectName("hint")
         row.addWidget(self.guard_label)
         row.addStretch(1)
+
+        self.update_btn = QPushButton(f"v{__version__}")
+        self.update_btn.setObjectName("link")
+        self.update_btn.setCursor(Qt.PointingHandCursor)
+        self.update_btn.setToolTip("检查更新")
+        self.update_btn.clicked.connect(self._on_update_clicked)
+        row.addWidget(self.update_btn)
+        row.addSpacing(6)
 
         self.blog_btn = QPushButton("博客 ↗")
         self.blog_btn.setObjectName("link")
@@ -675,6 +758,12 @@ class MainWindow(QWidget):
         self._set_source(str(self.config_.get("source", "local")), persist=False)
         self._refresh_local_info()
         self._update_duration()
+
+        self.wall_chip.blockSignals(True)
+        self.wall_chip.setChecked(bool(self.config_.get("wallpaper_wake", False)))
+        self.wall_chip.blockSignals(False)
+        self._set_mode(str(self.config_.get("wake_mode", "music")), persist=False)
+        self._refresh_mode_texts()
 
     def _update_duration(self) -> None:
         start = self.start_edit.time()
@@ -780,19 +869,220 @@ class MainWindow(QWidget):
         return scan_local(str(self.config_.get("music_dir") or default_music_dir()))
 
     def _on_action(self) -> None:
-        if self.engine.running:
-            self.engine.stop(float(self.config_.get("fade_seconds", 1.5)))
-            self.scheduler.mark_manual_stop()
+        if self.engine.running or self._video_win is not None:
+            self.stop_wake(manual=True)
             return
-        playlist = self._playlist()
-        if not playlist.tracks:
+        self.start_wake()
+
+    # ---------------- 叫醒流程（视频 / 壁纸 / 音乐） ----------------
+    def start_wake(self, manual: bool = True) -> None:
+        if self.engine.running or self._video_win is not None:
+            return
+        self._cancel_wake = False
+        mode = str(self.config_.get("wake_mode", "music"))
+        video_path = self._resolve_video() if mode == "video" else None
+        from .video import log as video_log
+
+        video_log(f"触发叫醒 mode={mode} video={video_path}")
+        if mode == "video" and video_path is None:
+            self._on_notice("没找到视频，这次放音乐")
+        playlist = None if video_path is not None else self._playlist()
+        if video_path is None and (playlist is None or not playlist.tracks):
             self._toast("音乐文件夹是空的，先放几首歌进去")
             return
+
+        self._session_volume = self.engine.prepare_volume(int(self.config_.get("play_volume", 100)))
+        self._apply_wallpaper()
+
+        if video_path is not None:
+            self._start_video(video_path)
+        elif playlist is not None:
+            self._start_music(playlist)
+
+    def _start_video(self, video_path: Path) -> None:
+        from .video import log as video_log
+
+        video_log(f"开始叫醒（视频）{video_path.name}")
+        self._video_win = VideoWindow(video_path)
+        self._video_win.finished.connect(self._after_video)
+        self._video_win.failed.connect(self._on_video_failed)
+        self._video_win.start()
+        self.state_label.setText("正在叫醒 · 视频")
+        self.action_btn.setText("停止")
+        self.hero_sub.setText(f"正在放 {video_path.name}")
+
+    def _on_video_failed(self, reason: str) -> None:
+        """视频放不出来就退回放音乐，总比到点一片安静强。"""
+        from .video import log as video_log
+
+        video_log(f"视频失败，回退音乐：{reason}")
+        if self._video_win is not None:
+            try:
+                self._video_win.deleteLater()
+            except RuntimeError:
+                pass
+            self._video_win = None
+        playlist = self._playlist()
+        if playlist.tracks:
+            self._on_notice(f"视频放不出来（{reason}），改放音乐")
+            self._start_music(playlist)
+        else:
+            self._toast("视频放不出来，音乐文件夹也是空的")
+            self._restore_session()
+
+    def _after_video(self) -> None:
+        """视频放完（或被跳过）就结束这次叫醒，只放视频不放音乐。"""
+        if self._video_win is not None:
+            try:
+                self._video_win.deleteLater()
+            except RuntimeError:
+                pass
+            self._video_win = None
+        self._cancel_wake = False
+        self._restore_session()
+
+    def _start_music(self, playlist: Playlist) -> None:
+        from .video import log as video_log
+
+        video_log(f"开始叫醒（音乐）{len(playlist.tracks)} 首")
+        if not playlist.tracks:
+            self._restore_session()
+            return
+        snapshot = self._session_volume
+        self._session_volume = None  # 交给播放引擎还原
         self.engine.start(
             playlist,
             int(self.config_.get("play_volume", 100)),
             float(self.config_.get("fade_seconds", 2.0)),
+            snapshot=snapshot,
         )
+
+    def stop_wake(self, manual: bool = False) -> None:
+        from .video import log as video_log
+
+        video_log(f"结束叫醒 manual={manual}")
+        self._cancel_wake = True
+        if self._video_win is not None:
+            self._video_win.skip()
+        if self.engine.running:
+            self.engine.stop(float(self.config_.get("fade_seconds", 1.5)))
+        else:
+            self._restore_session()
+        if manual:
+            self.scheduler.mark_manual_stop()
+
+    def _apply_wallpaper(self) -> None:
+        if not bool(self.config_.get("wallpaper_wake", False)):
+            return
+        image = str(self.config_.get("wallpaper_path", ""))
+        if not image or not Path(image).exists():
+            return
+        self._session_wall = wallpaper.current()
+        if not wallpaper.apply(image):
+            self._session_wall = None
+
+    def _restore_session(self) -> None:
+        if self._session_volume is not None:
+            self.volume.restore(self._session_volume)
+            self._session_volume = None
+        if self._session_wall is not None:
+            wallpaper.restore(self._session_wall)
+            self._session_wall = None
+        self._refresh_status()
+
+    # ---------------- 视频 / 壁纸设置 ----------------
+    def _set_mode(self, mode: str, persist: bool = True) -> None:
+        mode = "video" if mode == "video" else "music"
+        if persist:
+            self.config_.set("wake_mode", mode)
+            self.config_.save()
+        self.music_btn.setChecked(mode == "music")
+        self.video_btn.setChecked(mode == "video")
+        self.video_row.setVisible(mode == "video")
+
+    def _refresh_mode_texts(self) -> None:
+        video = self._resolve_video()
+        if video is None:
+            self.video_label.setText("未选视频（会自动用文件夹里第一个视频）")
+        else:
+            self.video_label.setText(video.name)
+        self.video_label.setToolTip(str(video) if video else "")
+        wall = str(self.config_.get("wallpaper_path", ""))
+        self.wall_pick_btn.setText(Path(wall).name if wall and Path(wall).exists() else "选图")
+        if str(self.config_.get("wake_mode", "music")) == "video":
+            self.mode_hint.setText("只放视频")
+        else:
+            self.mode_hint.setText("只放歌")
+
+    def _resolve_video(self) -> Path | None:
+        chosen = str(self.config_.get("video_path", ""))
+        if chosen and Path(chosen).exists():
+            return Path(chosen)
+        folder = Path(str(self.config_.get("music_dir") or default_music_dir()))
+        if not folder.exists():
+            return None
+        for ext in (".mp4", ".mkv", ".webm", ".mov", ".avi"):
+            found = sorted(folder.glob(f"*{ext}"))
+            if found:
+                return found[0]
+        return None
+
+    def _pick_video(self) -> None:
+        start_dir = str(Path(str(self.config_.get("music_dir") or default_music_dir())))
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择叫醒视频", start_dir, "视频 (*.mp4 *.mkv *.webm *.mov *.avi)"
+        )
+        if path:
+            self.config_.set("video_path", path)
+            self.config_.save()
+            self._refresh_mode_texts()
+
+    def _on_wall_toggled(self, checked: bool) -> None:
+        self.config_.set("wallpaper_wake", bool(checked))
+        self.config_.save()
+        if checked and not str(self.config_.get("wallpaper_path", "")):
+            self._pick_wallpaper()
+
+    def _pick_wallpaper(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择叫醒壁纸", str(Path.home()), "图片 (*.jpg *.jpeg *.png *.bmp *.webp)"
+        )
+        if path:
+            self.config_.set("wallpaper_path", path)
+            self.config_.save()
+            self._refresh_mode_texts()
+
+    # ---------------- 更新检查 ----------------
+    def _on_update_clicked(self) -> None:
+        if self._update_url:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(QUrl(self._update_url))
+            return
+        self.check_update(manual=True)
+
+    def check_update(self, manual: bool = False) -> None:
+        if self._checker.busy:
+            return
+        self.update_btn.setText("检查中…")
+        if manual:
+            self._on_notice("正在检查新版本…")
+        self._checker.check_async()
+
+    def _on_update_result(self, status: str, version: str, url: str) -> None:
+        if status == "newer":
+            self._update_url = url
+            self.update_btn.setText(f"新版本 {version} ↗")
+            self.update_btn.setStyleSheet("color: #F0669B; font-weight: 600;")
+            self.update_btn.setToolTip(f"打开 {version} 的下载页")
+            self._on_notice(f"发现新版本 {version}，点右下角就能下载")
+        elif status == "latest":
+            self.update_btn.setText(f"v{__version__}")
+            self._on_notice("已经是最新版本")
+        else:
+            self.update_btn.setText(f"v{__version__}")
+            self._on_notice("检查更新失败，可能没联网")
 
     def _open_blog(self) -> None:
         from PySide6.QtGui import QDesktopServices
@@ -837,12 +1127,12 @@ class MainWindow(QWidget):
         self.guard_label.setText("防休眠已开启" if self.scheduler._guard.active else "")
         self.skip_label.setText("今天已跳过" if self.scheduler.skipped_today() else "")
 
-        if self.engine.running:
+        if self.engine.running or self._video_win is not None:
             self.state_label.setText("正在叫醒")
             start, end = self.scheduler.window(now)
             remain = max(0, int((end - now).total_seconds()))
             self.countdown_label.setText(self._fmt(remain))
-            if not self.hero_sub.text().startswith("正在放"):
+            if not self.hero_sub.text().startswith(("正在放", "放着")):
                 self.hero_sub.setText(f"放歌到 {end.strftime('%H:%M')} 结束")
             return
 

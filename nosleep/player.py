@@ -73,7 +73,20 @@ class PlaybackEngine(QObject):
     def running(self) -> bool:
         return self._running
 
-    def start(self, playlist: Playlist, play_percent: int, fade_seconds: float) -> None:
+    def prepare_volume(self, play_percent: int) -> VolumeSnapshot:
+        """先记下原音量再拉满。视频开场也走这里，保证只记录一次、只还原一次。"""
+        snapshot = self._volume.snapshot()
+        self._target_volume = 0.9
+        self._volume.set_percent(max(0, min(100, int(play_percent))))
+        return snapshot
+
+    def start(
+        self,
+        playlist: Playlist,
+        play_percent: int,
+        fade_seconds: float,
+        snapshot: VolumeSnapshot | None = None,
+    ) -> None:
         self._generation += 1
         self._playlist = playlist
         tracks = playlist.shuffled() if self._config.get("shuffle", True) else list(playlist.tracks)
@@ -88,9 +101,13 @@ class PlaybackEngine(QObject):
         self._prefetched.clear()
         self._running = True
         self._pending_stop = False
-        self._snapshot = self._volume.snapshot()
+        if snapshot is not None:
+            self._snapshot = snapshot
+            self._volume.set_percent(max(0, min(100, int(play_percent))))
+        else:
+            self._snapshot = self._volume.snapshot()
+            self._volume.set_percent(max(0, min(100, int(play_percent))))
         self._target_volume = 0.9
-        self._volume.set_percent(max(0, min(100, int(play_percent))))
         self._audio.setVolume(0.0)
         self._start_fade(up=True, seconds=max(0.5, fade_seconds))
         self.state_changed.emit("loading")

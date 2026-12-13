@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from datetime import date
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QIcon
@@ -55,6 +56,9 @@ class NosleepApp:
         self.ticker.timeout.connect(self.scheduler.tick)
         self.ticker.start()
 
+        if bool(self.config.get("auto_check_update", True)):
+            self._maybe_auto_update()
+
         if not hidden:
             self.show_window()
         else:
@@ -90,6 +94,10 @@ class NosleepApp:
         self.act_startup.triggered.connect(self.toggle_autostart)
         menu.addAction(self.act_startup)
 
+        self.act_update = QAction("检查更新", self.qi)
+        self.act_update.triggered.connect(self.check_update)
+        menu.addAction(self.act_update)
+
         menu.addSeparator()
         act_blog = QAction(f"博客 · {BLOG_URL}", self.qi)
         act_blog.triggered.connect(self.open_blog)
@@ -119,27 +127,17 @@ class NosleepApp:
         self.window.action_btn.setText("停止" if playing else "立即试播")
 
     def auto_play(self) -> None:
-        playlist = self.window._playlist()
-        if not playlist.tracks:
-            self.tray.showMessage("nosleep", "该响了，但音乐文件夹是空的", QSystemTrayIcon.Warning, 5000)
-            return
-        self.engine.start(
-            playlist,
-            int(self.config.get("play_volume", 100)),
-            float(self.config.get("fade_seconds", 2.0)),
-        )
+        self.window.start_wake(manual=False)
         self.tray.showMessage("nosleep", "到点啦，开始叫醒", QSystemTrayIcon.Information, 4000)
 
     def auto_stop(self) -> None:
-        if self.engine.running:
-            self.engine.stop(float(self.config.get("fade_seconds", 1.5)))
+        self.window.stop_wake()
 
     def manual_play(self) -> None:
-        if self.engine.running:
-            self.engine.stop(1.5)
-            self.scheduler.mark_manual_stop()
+        if self.engine.running or self.window._video_win is not None:
+            self.window.stop_wake(manual=True)
             return
-        self.window._on_action()
+        self.window.start_wake()
 
     def toggle_skip(self, checked: bool) -> None:
         self.scheduler.skip_today(checked)
@@ -154,6 +152,19 @@ class NosleepApp:
 
     def open_blog(self) -> None:
         self.window._open_blog()
+
+    def check_update(self) -> None:
+        self.show_window()
+        self.window.check_update(manual=True)
+
+    def _maybe_auto_update(self) -> None:
+        """一天只查一次，免得每次开机都往 GitHub 打请求。"""
+        today = date.today().isoformat()
+        if str(self.config.get("last_update_check", "")) == today:
+            return
+        self.config.set("last_update_check", today)
+        self.config.save()
+        QTimer.singleShot(5000, lambda: self.window.check_update())
 
     def show_window(self) -> None:
         self.window.show()
@@ -192,9 +203,7 @@ class NosleepApp:
 
     def quit(self) -> None:
         try:
-            if self.engine.running:
-                self.engine.stop(0.4)
-            self.scheduler.mark_manual_stop()
+            self.window.stop_wake()
             self.guard.release()
             if self.engine._snapshot is not None:  # 兜底：再还一次音量
                 self.volume.restore(self.engine._snapshot)

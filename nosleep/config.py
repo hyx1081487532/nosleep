@@ -17,7 +17,7 @@ DEFAULTS: dict[str, Any] = {
     "start_time": "13:50",
     "end_time": "13:57",
     "play_volume": 100,
-    "weekdays": [0, 1, 2, 3, 4],  # 0=周一
+    "weekdays": [0, 1, 2, 3, 4, 5],  # 0=周一，默认周一到周六
     "source": "local",
     "music_dir": "",
     "playlist_id": "",
@@ -27,6 +27,15 @@ DEFAULTS: dict[str, Any] = {
     "fade_seconds": 2.0,
     "skip_date": "",
     "first_run_done": False,
+    # 叫醒方式：二选一，要么只放音乐，要么只放视频
+    "wake_mode": "music",  # music / video
+    "video_path": "",  # 留空则自动用 music 文件夹里第一个视频
+    # 壁纸
+    "wallpaper_wake": False,
+    "wallpaper_path": "",
+    # 更新
+    "auto_check_update": True,
+    "last_update_check": "",
 }
 
 

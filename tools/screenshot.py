@@ -25,7 +25,19 @@ def main() -> None:
     engine = PlaybackEngine(volume, config)
     scheduler = AlarmScheduler(config, SleepGuard())
     window = MainWindow(config, volume, engine, scheduler)
+    # 预览图要一张看全，所以试出「刚好不用滚动」的高度（程序本身仍是可滚动的小窗）
+    from PySide6.QtWidgets import QScrollArea
+
+    area = window.findChild(QScrollArea)
     window.show()
+    app.processEvents()
+    if area is not None:
+        bar = area.verticalScrollBar()
+        for height in range(700, 1100, 4):
+            window.setFixedSize(window.width(), height)
+            app.processEvents()
+            if not bar.isVisible() or bar.maximum() == 0:
+                break
 
     out = ROOT / "docs"
     out.mkdir(exist_ok=True)
