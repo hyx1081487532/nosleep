@@ -290,8 +290,8 @@ class MainWindow(QWidget):
         self.setWindowTitle("nosleep")
         self.setWindowFlags(Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        # 窗口能拖大拖小，内容跟着变；再小卡片就会被挤扁（380 是内容真正需要的宽度）
-        self.setMinimumSize(380, 480)
+        # 窗口能拖大拖小，内容跟着变；400 是内容+滚动条真正需要的最小宽度，再窄右边会被切掉
+        self.setMinimumSize(400, 480)
         self.resize(*self._window_size())
         self.setMouseTracking(True)
         self._build()
