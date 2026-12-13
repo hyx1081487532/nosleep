@@ -336,16 +336,26 @@ class MainWindow(QWidget):
 
         content = QWidget()
         content.setObjectName("content")
+        # 窗口拉得很宽时卡片别一直摊开，到 720 就停住居中，看着更稳
+        content.setMaximumWidth(720)
         body = QVBoxLayout(content)
         body.setContentsMargins(16, 8, 16, 18)
         body.setSpacing(10)
+
+        holder = QWidget()
+        holder_layout = QHBoxLayout(holder)
+        holder_layout.setContentsMargins(0, 0, 0, 0)
+        holder_layout.setSpacing(0)
+        holder_layout.addStretch(1)
+        holder_layout.addWidget(content, 10)
+        holder_layout.addStretch(1)
 
         scroll = QScrollArea()
         scroll.setObjectName("scroll")
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setWidget(content)
+        scroll.setWidget(holder)
         scroll.viewport().setAutoFillBackground(False)
         root_layout.addWidget(scroll, 1)
 
@@ -1171,13 +1181,15 @@ class MainWindow(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
-            self._resize_edge = self._edge_at(event.position().toPoint())
-            if self._resize_edge:
+            pos = event.position().toPoint()
+            edge = self._edge_at(pos)
+            if edge:
+                self._resize_edge = edge
                 self._press_global = event.globalPosition().toPoint()
                 self._press_geom = self.geometry()
                 super().mousePressEvent(event)
                 return
-            if event.position().y() < 60:
+            if pos.y() < 60:
                 self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
         super().mousePressEvent(event)
 
@@ -1211,18 +1223,21 @@ class MainWindow(QWidget):
         self.setCursor(self._cursor_for(self._edge_at(event.position().toPoint())))
         super().mouseReleaseEvent(event)
 
-    EDGE = 7
+    # 窗口最外层留了 14px 放阴影，拉伸热点贴在这圈可见边框上，
+    # 不然得往透明区域里摸，手感很怪
+    MARGIN = 14
+    GRAB = 8
 
     def _edge_at(self, pos) -> int:
         box = self.rect()
         flags = 0
-        if pos.x() <= self.EDGE:
+        if pos.x() <= self.MARGIN + self.GRAB:
             flags |= 1
-        elif pos.x() >= box.width() - self.EDGE:
+        elif pos.x() >= box.width() - self.MARGIN - self.GRAB:
             flags |= 2
-        if pos.y() <= self.EDGE:
+        if pos.y() <= self.MARGIN + self.GRAB:
             flags |= 4
-        elif pos.y() >= box.height() - self.EDGE:
+        elif pos.y() >= box.height() - self.MARGIN - self.GRAB:
             flags |= 8
         return flags
 
