@@ -29,7 +29,8 @@ DEFAULTS: dict[str, Any] = {
     "first_run_done": False,
     # 叫醒方式：二选一，要么只放音乐，要么只放视频
     "wake_mode": "music",  # music / video
-    "video_path": "",  # 留空则自动用 music 文件夹里第一个视频
+    "video_path": "",  # 留空则自动用 video 文件夹里第一个视频
+    "video_dir": "",  # 视频文件夹，默认 exe 旁边的 video
     # 更新
     "auto_check_update": True,
     "last_update_check": "",
@@ -67,6 +68,20 @@ def default_music_dir() -> Path:
     return resource_dir() / "music"
 
 
+def default_video_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        # 视频单独一个文件夹，别和歌混在一起
+        return Path(sys.executable).parent / "video"
+    return resource_dir() / "video"
+
+
+def ensure_video_dir() -> None:
+    try:
+        default_video_dir().mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+
 def ensure_bundled_music() -> None:
     """打包后把内置曲目从临时目录拷到 exe 旁边的 music 文件夹，只补不覆盖。"""
     if not getattr(sys, "frozen", False):
@@ -93,6 +108,7 @@ class Config:
         path = config_path()
         if not path.exists():
             self.data["music_dir"] = str(default_music_dir())
+            self.data["video_dir"] = str(default_video_dir())
             self.save()
             return
         try:
@@ -110,6 +126,13 @@ class Config:
             fallback = default_music_dir()
             if fallback.exists() or getattr(sys, "frozen", False):
                 self.data["music_dir"] = str(fallback)
+
+        if not self.data.get("video_dir"):
+            self.data["video_dir"] = str(default_video_dir())
+        elif not Path(str(self.data["video_dir"])).exists():
+            fallback = default_video_dir()
+            if fallback.exists() or getattr(sys, "frozen", False):
+                self.data["video_dir"] = str(fallback)
 
     def save(self) -> None:
         try:

@@ -5,7 +5,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QTime, QTimer, Signal, QObject
+from PySide6.QtCore import QPoint, QRect, Qt, QTime, QTimer, Signal, QObject
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,7 +24,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config import AUTHOR, BLOG_URL, Config, default_music_dir, resource_dir
+from .config import (
+    AUTHOR,
+    BLOG_URL,
+    Config,
+    default_music_dir,
+    default_video_dir,
+    ensure_video_dir,
+    resource_dir,
+)
 from .player import PlaybackEngine
 from .scheduler import AlarmScheduler
 from .sources import NeteaseClient, Playlist, SourceError, cache_size_mb, scan_local
@@ -263,6 +271,9 @@ class MainWindow(QWidget):
         self.engine = engine
         self.scheduler = scheduler
         self._drag_offset: QPoint | None = None
+        self._resize_edge = 0
+        self._press_global: QPoint | None = None
+        self._press_geom: QRect | None = None
         self._centered = False
         self._online_playlist: Playlist | None = None
         self._fetch_worker = _FetchWorker()
@@ -279,7 +290,10 @@ class MainWindow(QWidget):
         self.setWindowTitle("nosleep")
         self.setWindowFlags(Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setFixedSize(*self._window_size())
+        # 窗口能拖大拖小，内容跟着变；再小卡片就会被挤扁（380 是内容真正需要的宽度）
+        self.setMinimumSize(380, 480)
+        self.resize(*self._window_size())
+        self.setMouseTracking(True)
         self._build()
         self.apply_theme(self._theme)
         self._sync_from_config()
@@ -614,11 +628,17 @@ class MainWindow(QWidget):
         video_layout.setSpacing(6)
         self.video_label = QLabel("未选视频")
         self.video_label.setObjectName("mono")
-        self.video_pick_btn = QPushButton("选择视频")
+        self.video_folder_btn = QPushButton("文件夹")
+        self.video_folder_btn.setObjectName("ghost")
+        self.video_folder_btn.setCursor(Qt.PointingHandCursor)
+        self.video_folder_btn.setToolTip("打开视频文件夹")
+        self.video_folder_btn.clicked.connect(self._open_video_folder)
+        self.video_pick_btn = QPushButton("选视频")
         self.video_pick_btn.setObjectName("ghost")
         self.video_pick_btn.setCursor(Qt.PointingHandCursor)
         self.video_pick_btn.clicked.connect(self._pick_video)
         video_layout.addWidget(self.video_label, 1)
+        video_layout.addWidget(self.video_folder_btn)
         video_layout.addWidget(self.video_pick_btn)
         layout.addWidget(self.video_row)
         return card
@@ -976,27 +996,43 @@ class MainWindow(QWidget):
         else:
             self.mode_hint.setText("只放歌")
 
+    def _video_dir(self) -> Path:
+        folder = str(self.config_.get("video_dir") or "")
+        return Path(folder) if folder else default_video_dir()
+
     def _resolve_video(self) -> Path | None:
         chosen = str(self.config_.get("video_path", ""))
         if chosen and Path(chosen).exists():
             return Path(chosen)
-        folder = Path(str(self.config_.get("music_dir") or default_music_dir()))
-        if not folder.exists():
-            return None
-        for ext in (".mp4", ".mkv", ".webm", ".mov", ".avi"):
-            found = sorted(folder.glob(f"*{ext}"))
-            if found:
-                return found[0]
+        exts = (".mp4", ".mkv", ".webm", ".mov", ".avi")
+        # 视频文件夹优先；老版本把视频丢在 music 里，仍然认
+        for folder in (self._video_dir(), Path(str(self.config_.get("music_dir") or default_music_dir()))):
+            if not folder.exists():
+                continue
+            for ext in exts:
+                found = sorted(folder.glob(f"*{ext}"))
+                if found:
+                    return found[0]
         return None
 
     def _pick_video(self) -> None:
+        ensure_video_dir()
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择叫醒视频", start_dir, "视频 (*.mp4 *.mkv *.webm *.mov *.avi)"
+            self, "选择叫醒视频", str(self._video_dir()), "视频 (*.mp4 *.mkv *.webm *.mov *.avi)"
         )
         if path:
             self.config_.set("video_path", path)
             self.config_.save()
             self._refresh_mode_texts()
+
+    def _open_video_folder(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        ensure_video_dir()
+        folder = self._video_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     # ---------------- 更新检查 ----------------
     def _on_update_clicked(self) -> None:
@@ -1134,18 +1170,73 @@ class MainWindow(QWidget):
                 )
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton and event.position().y() < 60:
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+        if event.button() == Qt.LeftButton:
+            self._resize_edge = self._edge_at(event.position().toPoint())
+            if self._resize_edge:
+                self._press_global = event.globalPosition().toPoint()
+                self._press_geom = self.geometry()
+                super().mousePressEvent(event)
+                return
+            if event.position().y() < 60:
+                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        if self._resize_edge and event.buttons() & Qt.LeftButton and self._press_global is not None:
+            pos = event.globalPosition().toPoint()
+            dx = pos.x() - self._press_global.x()
+            dy = pos.y() - self._press_global.y()
+            box = QRect(self._press_geom)
+            if self._resize_edge & 1:
+                box.setLeft(box.left() + dx)
+            if self._resize_edge & 2:
+                box.setRight(box.right() + dx)
+            if self._resize_edge & 4:
+                box.setTop(box.top() + dy)
+            if self._resize_edge & 8:
+                box.setBottom(box.bottom() + dy)
+            self.setGeometry(box)  # 最小尺寸由 setMinimumSize 兜住
+            super().mouseMoveEvent(event)
+            return
         if self._drag_offset is not None and event.buttons() & Qt.LeftButton:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
+        elif not (event.buttons() & Qt.LeftButton):
+            self.setCursor(self._cursor_for(self._edge_at(event.position().toPoint())))
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         self._drag_offset = None
+        self._resize_edge = 0
+        self._press_global = None
+        self.setCursor(self._cursor_for(self._edge_at(event.position().toPoint())))
         super().mouseReleaseEvent(event)
+
+    EDGE = 7
+
+    def _edge_at(self, pos) -> int:
+        box = self.rect()
+        flags = 0
+        if pos.x() <= self.EDGE:
+            flags |= 1
+        elif pos.x() >= box.width() - self.EDGE:
+            flags |= 2
+        if pos.y() <= self.EDGE:
+            flags |= 4
+        elif pos.y() >= box.height() - self.EDGE:
+            flags |= 8
+        return flags
+
+    @staticmethod
+    def _cursor_for(flags: int):
+        if flags in (1, 2):
+            return Qt.SizeHorCursor
+        if flags in (4, 8):
+            return Qt.SizeVerCursor
+        if flags in (1 | 4, 2 | 8):
+            return Qt.SizeFDiagCursor
+        if flags in (2 | 4, 1 | 8):
+            return Qt.SizeBDiagCursor
+        return Qt.ArrowCursor
 
     def closeEvent(self, event) -> None:
         event.ignore()

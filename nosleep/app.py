@@ -11,7 +11,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import autostart
-from .config import AUTHOR, BLOG_URL, Config, ensure_bundled_music, resource_dir
+from .config import AUTHOR, BLOG_URL, Config, ensure_bundled_music, ensure_video_dir, resource_dir
 from .player import PlaybackEngine
 from .scheduler import AlarmScheduler
 from .sleepguard import SleepGuard
@@ -37,6 +37,7 @@ class NosleepApp:
 
         self.config = Config()
         ensure_bundled_music()
+        ensure_video_dir()
         self.volume = VolumeController()
         self.guard = SleepGuard()
         self.engine = PlaybackEngine(self.volume, self.config)

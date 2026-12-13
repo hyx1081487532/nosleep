@@ -9,7 +9,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
@@ -37,10 +37,18 @@ class VideoWindow(QWidget):
         self._done = False
         self._picture_ok = False
         self._fullscreen = True
+        self._edge = 0
+        self._press_pos = None
+        self._press_geom = None
+        self._moved = False
+        self._started_fullscreen = False
+        self._win_box: QRect | None = None
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setWindowTitle("nosleep")
         self.setStyleSheet("background: #000000;")
+        self.setMouseTracking(True)
+        self.setMinimumSize(320, 180)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -95,7 +103,14 @@ class VideoWindow(QWidget):
     # ---------- 事件 ----------
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if not self._fullscreen:
+            self._win_box = self.geometry()  # 拖过的尺寸记下来，切回小窗时沿用
         self._place_hint()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        if not self._fullscreen:
+            self._win_box = self.geometry()
 
     def _place_hint(self) -> None:
         self.hint.adjustSize()
@@ -108,9 +123,91 @@ class VideoWindow(QWidget):
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event) -> None:
-        # 手一抖点在屏幕上不该把叫醒掐掉：全屏 <-> 右上角小窗来回切，音乐照放
-        self.toggle_size()
-        super().mousePressEvent(event)
+        # 手一抖点在屏幕上不该把叫醒掐掉：全屏 <-> 小窗来回切，视频照放。
+        # 切换放在「松开」时做，否则按下切小窗、松开又按小窗规则切回全屏，一次点击会闪两下。
+        if event.button() != Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+        if self._fullscreen:
+            self._started_fullscreen = True
+            return
+        self._edge = self._edge_at(event.position().toPoint())
+        self._press_pos = event.globalPosition().toPoint()
+        self._press_geom = self.geometry()
+        self._moved = False
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._fullscreen or self._press_pos is None:
+            if not self._fullscreen:
+                self.setCursor(self._cursor_for(self._edge_at(event.position().toPoint())))
+            return
+        pos = event.globalPosition().toPoint()
+        dx = pos.x() - self._press_pos.x()
+        dy = pos.y() - self._press_pos.y()
+        if not self._moved and abs(dx) < 3 and abs(dy) < 3:
+            return
+        self._moved = True
+        box = QRect(self._press_geom)
+        if self._edge & 1:
+            box.setLeft(box.left() + dx)
+        if self._edge & 2:
+            box.setRight(box.right() + dx)
+        if self._edge & 4:
+            box.setTop(box.top() + dy)
+        if self._edge & 8:
+            box.setBottom(box.bottom() + dy)
+        if self._edge == 0:
+            box.moveTo(self._press_geom.topLeft() + QPoint(dx, dy))
+        self.setGeometry(box)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._started_fullscreen:
+            # 全屏时按下、松开才算一次点击，避免一次点击闪两下
+            self._started_fullscreen = False
+            self.toggle_size()
+            return
+        if self._fullscreen:
+            super().mouseReleaseEvent(event)
+            return
+        # 只是点了一下（没拖没缩放）就回全屏
+        if not self._moved and self._edge == 0:
+            self.toggle_size()
+        self._press_pos = None
+        self._edge = 0
+        self.setCursor(self._cursor_for(self._edge_at(event.position().toPoint())))
+
+    def leaveEvent(self, event) -> None:
+        if not self._fullscreen:
+            self.setCursor(Qt.ArrowCursor)
+        super().leaveEvent(event)
+
+    # ---------- 拉伸边角 ----------
+    EDGE = 8
+
+    def _edge_at(self, pos) -> int:
+        box = self.rect()
+        flags = 0
+        if pos.x() <= self.EDGE:
+            flags |= 1
+        elif pos.x() >= box.width() - self.EDGE:
+            flags |= 2
+        if pos.y() <= self.EDGE:
+            flags |= 4
+        elif pos.y() >= box.height() - self.EDGE:
+            flags |= 8
+        return flags
+
+    @staticmethod
+    def _cursor_for(flags: int):
+        if flags in (1, 2):
+            return Qt.SizeHorCursor
+        if flags in (4, 8):
+            return Qt.SizeVerCursor
+        if flags in (1 | 4, 2 | 8):
+            return Qt.SizeFDiagCursor
+        if flags in (2 | 4, 1 | 8):
+            return Qt.SizeBDiagCursor
+        return Qt.ArrowCursor
 
     def toggle_size(self) -> None:
         if self._fullscreen:
@@ -123,17 +220,16 @@ class VideoWindow(QWidget):
         log("切换成小窗继续播放")
         screen = self.screen() or QApplication.primaryScreen()
         area = screen.availableGeometry() if screen else self.geometry()
-        width = min(560, int(area.width() * 0.42))
-        height = max(200, int(width * 9 / 16))
+        if self._win_box is not None and self._win_box.width() >= 320:
+            box = self._win_box  # 记住上次拖出来的大小和位置
+        else:
+            width = min(560, int(area.width() * 0.42))
+            height = max(200, int(width * 9 / 16))
+            box = QRect(area.right() - width - 24, area.bottom() - height - 24, width, height)
         self.showNormal()
-        self.setGeometry(
-            area.right() - width - 24,
-            area.bottom() - height - 24,
-            width,
-            height,
-        )
+        self.setGeometry(box)
         self.setCursor(Qt.ArrowCursor)
-        self.hint.setText("点一下回到全屏 · ESC 结束")
+        self.hint.setText("拖边角缩放 · 点一下回全屏 · ESC 结束")
         self.raise_()
         self.activateWindow()
         self._place_hint()

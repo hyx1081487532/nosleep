@@ -42,13 +42,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 def selftest() -> int:
-    from nosleep.config import Config, appdata_dir, config_path, default_music_dir, ensure_bundled_music
+    from nosleep.config import (
+        Config,
+        appdata_dir,
+        config_path,
+        default_music_dir,
+        default_video_dir,
+        ensure_bundled_music,
+        ensure_video_dir,
+    )
     from nosleep.scheduler import AlarmScheduler
     from nosleep.sleepguard import SleepGuard
     from nosleep.sources import cache_size_mb, scan_local
     from nosleep.volume import VolumeController
 
     ensure_bundled_music()
+    ensure_video_dir()
     lines: list[str] = []
 
     def log(message: str) -> None:
@@ -66,6 +75,10 @@ def selftest() -> int:
     log(f"[曲库] {folder} -> {len(playlist.tracks)} 首, 在线缓存 {cache_size_mb()} MB")
     for track in playlist.tracks[:5]:
         log(f"       - {track.title} ({track.local_path.name if track.local_path else ''})")
+
+    vdir = Path(str(config.get("video_dir") or default_video_dir()))
+    videos = sorted(p.name for p in vdir.glob("*") if p.suffix.lower() in {".mp4", ".mkv", ".mov", ".webm", ".avi"})
+    log(f"[视频] {vdir} -> {len(videos)} 个: {', '.join(videos) or '（空）'}")
 
     scheduler = AlarmScheduler(config, SleepGuard())
     start, end = scheduler.window()
