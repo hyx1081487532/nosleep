@@ -1,0 +1,12 @@
+.venv/
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+music/*.mp3
+music/*.mp4
+music/*.wav
+music/*.m4a
+music/*.flac
+!music/.gitkeep
