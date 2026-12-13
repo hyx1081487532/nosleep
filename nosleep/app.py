@@ -42,7 +42,8 @@ class NosleepApp:
         self.scheduler = AlarmScheduler(self.config, self.guard)
         self.window = MainWindow(self.config, self.volume, self.engine, self.scheduler)
 
-        if bool(self.config.get("autostart", True)) and not autostart.is_enabled():
+        if bool(self.config.get("autostart", True)):
+            # 每次启动都重写一遍，万一 exe 被挪了位置，自启路径也跟着更新
             autostart.set_enabled(True)
 
         self.icon = QIcon(str(resource_dir() / "assets" / "icon.ico"))
