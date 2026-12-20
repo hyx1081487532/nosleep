@@ -17,6 +17,8 @@ from .scheduler import AlarmScheduler
 from .sleepguard import SleepGuard
 from .ui import MainWindow
 from .volume import VolumeController
+from .wake import WakeTimer
+from .waketask import WakeTask
 
 APP_ID = "xiaoqueqiao.nosleep"
 SERVER_NAME = "nosleep-single-instance"
@@ -41,7 +43,9 @@ class NosleepApp:
         self.volume = VolumeController()
         self.guard = SleepGuard()
         self.engine = PlaybackEngine(self.volume, self.config)
-        self.scheduler = AlarmScheduler(self.config, self.guard)
+        self.wake_timer = WakeTimer()
+        self.wake_task = WakeTask()
+        self.scheduler = AlarmScheduler(self.config, self.guard, self.wake_timer, self.wake_task)
         self.window = MainWindow(self.config, self.volume, self.engine, self.scheduler)
 
         if bool(self.config.get("autostart", True)):
@@ -206,6 +210,7 @@ class NosleepApp:
         try:
             self.window.stop_wake()
             self.guard.release()
+            self.wake_timer.close()
             if self.engine._snapshot is not None:  # 兜底：再还一次音量
                 self.volume.restore(self.engine._snapshot)
         finally:

@@ -24,7 +24,11 @@ DEFAULTS: dict[str, Any] = {
     "theme": "dark",
     "bg_image": "",  # 界面背景图，留空就用内置那张
     "autostart": True,
-    "shuffle": True,
+    "shuffle": True,  # 老版本的随机开关，留着只为兼容旧配置
+    # 播放列表：顺序 / 随机 / 单曲
+    "play_mode": "sequence",
+    "music_order": [],  # 用户拖出来的歌曲顺序（文件名或 id123）
+    "video_order": [],  # 视频顺序（文件名）
     "fade_seconds": 2.0,
     "skip_date": "",
     "first_run_done": False,
@@ -34,7 +38,15 @@ DEFAULTS: dict[str, Any] = {
     "video_dir": "",  # 视频文件夹，默认 exe 旁边的 video
     # 更新
     "auto_check_update": True,
+    "auto_install_update": True,  # 下载完直接覆盖安装并重启
+    # 加速：可填完整直链 zip，也可填镜像前缀（如 https://gh-proxy.org/），
+    # 多个用逗号分隔；留空则直连 GitHub（实测最快，见 download.py 注释）
+    "update_mirror": "",
     "last_update_check": "",
+    # 睡眠：允许电脑睡，但到点由系统唤醒
+    "wake_from_sleep": True,
+    # 「立即试播」这次放多久（秒）；0 = 不单独计时，按叫醒窗口或整轮走完
+    "manual_seconds": 0,
 }
 
 

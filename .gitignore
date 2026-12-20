@@ -9,7 +9,8 @@ music/*.mp4
 music/*.wav
 music/*.m4a
 music/*.flac
-!music/.gitkeepmusic/*.png
+!music/.gitkeep
+music/*.png
 video/*.mp4
 video/*.mkv
 video/*.mov

@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
 from .config import Config
+from .queue import MODE_SINGLE, PlayQueue, normalize_mode
 from .sources import NeteaseClient, Playlist, SourceError, Track
 from .volume import VolumeController, VolumeSnapshot
 
@@ -53,9 +54,8 @@ class PlaybackEngine(QObject):
         self._fade.setInterval(40)
         self._fade.timeout.connect(self._on_fade_tick)
 
-        self._queue: list[Track] = []
+        self._queue = PlayQueue()
         self._playlist: Playlist | None = None
-        self._index = -1
         self._generation = 0
         self._running = False
         self._snapshot: VolumeSnapshot | None = None
@@ -73,6 +73,10 @@ class PlaybackEngine(QObject):
     def running(self) -> bool:
         return self._running
 
+    def set_mode(self, mode: str) -> None:
+        """播到一半换播法：当前这首不断，后面的按新规则来。"""
+        self._queue.set_mode(normalize_mode(mode))
+
     def prepare_volume(self, play_percent: int) -> VolumeSnapshot:
         """先记下原音量再拉满。视频开场也走这里，保证只记录一次、只还原一次。"""
         snapshot = self._volume.snapshot()
@@ -89,14 +93,13 @@ class PlaybackEngine(QObject):
     ) -> None:
         self._generation += 1
         self._playlist = playlist
-        tracks = playlist.shuffled() if self._config.get("shuffle", True) else list(playlist.tracks)
-        tracks = [t for t in tracks if t.ready or t.song_id]
+        tracks = [t for t in playlist.tracks if t.ready or t.song_id]
         if not tracks:
             self.notice.emit("没有可播放的曲目")
             self.state_changed.emit("idle")
             return
-        self._queue = tracks
-        self._index = -1
+        # 顺序由用户在播放列表里拖出来，随机只影响推进方式，不改列表本身
+        self._queue = PlayQueue(tracks, normalize_mode(self._config.get("play_mode")))
         self._failures = 0
         self._prefetched.clear()
         self._running = True
@@ -153,15 +156,10 @@ class PlaybackEngine(QObject):
     def _next_track(self) -> None:
         if not self._running:
             return
-        if self._index + 1 >= len(self._queue):
-            self._index = -1
-            if self._config.get("shuffle", True):
-                self._queue = self._playlist.shuffled() if self._playlist else self._queue
-        self._index += 1
-        if self._index >= len(self._queue):
+        track = self._queue.next()
+        if track is None:
             return
-        track = self._queue[self._index]
-        self.track_changed.emit(track.display, f"{self._index + 1}/{len(self._queue)}")
+        self.track_changed.emit(track.display, self._queue.label())
 
         if track.ready and track.local_path is not None:
             self._play_file(track.local_path)
@@ -175,16 +173,18 @@ class PlaybackEngine(QObject):
         ).start()
 
     def _prefetch_next(self) -> None:
-        """提前把下一首在线歌曲拉到本地缓存，切歌不卡顿。"""
-        if not self._running:
+        """提前把下一首在线歌曲拉到本地缓存，切歌不卡顿。
+
+        单曲模式下一首就是这首歌本身，不用偷偷下第二遍。
+        """
+        if not self._running or self._queue.mode == MODE_SINGLE:
             return
-        nxt = self._index + 1
-        if nxt >= len(self._queue):
+        track = self._queue.peek()
+        if track is None or track.ready or track.song_id is None:
             return
-        track = self._queue[nxt]
-        if track.ready or track.song_id is None or nxt in self._prefetched:
+        if id(track) in self._prefetched:
             return
-        self._prefetched.add(nxt)
+        self._prefetched.add(id(track))
         generation = self._generation
         threading.Thread(
             target=self._worker.run, args=(generation + 1, track), daemon=True
@@ -225,8 +225,7 @@ class PlaybackEngine(QObject):
             return
         snapshot = self._snapshot
         self._playlist = local
-        self._queue = local.shuffled() if self._config.get("shuffle", True) else list(local.tracks)
-        self._index = -1
+        self._queue = PlayQueue(local.tracks, normalize_mode(self._config.get("play_mode")))
         self._failures = 0
         self._snapshot = snapshot
         self._next_track()

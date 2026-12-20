@@ -46,6 +46,15 @@ class Track:
         return self.local_path is not None and self.local_path.exists()
 
     @property
+    def key(self) -> str:
+        """播放列表排序用的稳定标识：本地看文件名，在线看歌曲 ID。"""
+        if self.local_path is not None:
+            return self.local_path.name
+        if self.song_id is not None:
+            return f"id{self.song_id}"
+        return self.title
+
+    @property
     def display(self) -> str:
         return f"{self.title} - {self.artist}" if self.artist else self.title
 

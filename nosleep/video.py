@@ -28,7 +28,7 @@ def log(message: str) -> None:
 
 
 class VideoWindow(QWidget):
-    finished = Signal()  # 放完 / 被跳过
+    finished = Signal(bool)  # True=自然放完（可以让列表接着放下一个），False=被跳过
     failed = Signal(str)  # 放不出来，附原因
 
     def __init__(self, path: str | Path, parent: QWidget | None = None) -> None:
@@ -98,7 +98,7 @@ class VideoWindow(QWidget):
 
     def skip(self) -> None:
         log("跳过视频")
-        self._close_once()
+        self._close_once(natural=False)
 
     # ---------- 事件 ----------
     def resizeEvent(self, event) -> None:
@@ -267,11 +267,12 @@ class VideoWindow(QWidget):
             QTimer.singleShot(600, self._check_picture)
         elif status == QMediaPlayer.EndOfMedia:
             log("视频放完")
-            self._close_once()
+            self._close_once(natural=True)
 
     def _check_picture(self) -> None:
         if self._done:
             return
+        self._arm_watchdog()
         if self.player.hasVideo():
             self._picture_ok = True
             log("画面正常")
@@ -279,12 +280,18 @@ class VideoWindow(QWidget):
             log("这个文件没有画面")
             self._fail("这个文件只有声音没有画面")
 
+    def _arm_watchdog(self) -> None:
+        """卡住兜底按片长算：短片子卡 15 分钟太憨，长片子 15 分钟又不够。"""
+        duration = int(self.player.duration())
+        limit = max(15 * 60 * 1000, duration + 60_000)
+        self._watchdog.start(limit)
+
     def _on_error(self, error: QMediaPlayer.Error, message: str) -> None:
         if error == QMediaPlayer.NoError or self._done:
             return
         log(f"播放出错 {error} {message}")
         if self._picture_ok:
-            self._close_once()  # 放到一半出错，就当放完了
+            self._close_once(natural=True)  # 放到一半出错，就当这首放完了，接着放下一个
         else:
             self._fail(message or "视频打不开")
 
@@ -298,7 +305,7 @@ class VideoWindow(QWidget):
         self.close()
         self.failed.emit(reason)
 
-    def _close_once(self) -> None:
+    def _close_once(self, natural: bool = True) -> None:
         if self._done:
             return
         self._done = True
@@ -306,4 +313,4 @@ class VideoWindow(QWidget):
         self.player.stop()
         self.hide()
         self.close()
-        self.finished.emit()
+        self.finished.emit(natural)
